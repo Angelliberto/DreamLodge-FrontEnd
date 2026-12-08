@@ -1,7 +1,7 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { ProfileHeader } from '@/components/ProfileHeader';
-import { Bookmark, Brain, EyeOff, Heart, Sparkles } from 'lucide-react-native';
+import { Bookmark, Brain, Check, EyeOff, Heart, Sparkles, ThumbsDown } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -26,15 +26,18 @@ import {
 } from '../src/utils/oceanScoring';
 import { useAuth } from '../src/contexts/AuthContext';
 import {
+  getDisliked,
   getFavorites,
   getNotInterested,
   getPending,
+  getSeen,
   getUserTestResults,
   invalidateUserArtworkListCaches,
 } from '@/api/client';
+import { normalizeCulturalCategory } from '@/utils/culturalCategory';
 import { CulturalItem } from '@/types/CulturalItem';
 
-type ProfileTab = 'favorites' | 'pending' | 'notInterested';
+type ProfileTab = 'favorites' | 'pending' | 'seen' | 'disliked' | 'notInterested';
 type SortMode = 'recent' | 'type' | 'author' | 'title';
 type SortDirection = 'desc' | 'asc';
 const LOAD_BATCH_SIZE = 9;
@@ -60,6 +63,8 @@ export default function UserProfileScreen() {
   const [visibleByTab, setVisibleByTab] = useState<Record<ProfileTab, number>>({
     favorites: LOAD_BATCH_SIZE,
     pending: LOAD_BATCH_SIZE,
+    seen: LOAD_BATCH_SIZE,
+    disliked: LOAD_BATCH_SIZE,
     notInterested: LOAD_BATCH_SIZE,
   });
   const [loading, setLoading] = useState(true);
@@ -67,6 +72,8 @@ export default function UserProfileScreen() {
   const [profile, setProfile] = useState<{ profile: string; description: string } | null>(null);
   const [favorites, setFavorites] = useState<CulturalItem[]>([]);
   const [pending, setPending] = useState<CulturalItem[]>([]);
+  const [seen, setSeen] = useState<CulturalItem[]>([]);
+  const [disliked, setDisliked] = useState<CulturalItem[]>([]);
   const [notInterested, setNotInterested] = useState<CulturalItem[]>([]);
   const [loadingArtworks, setLoadingArtworks] = useState(false);
   const loadingArtworksRef = useRef(false); // Prevent duplicate calls
@@ -170,9 +177,11 @@ export default function UserProfileScreen() {
       
       try {
         // Load all lists in parallel to get accurate counts from the start
-        const [favs, pend, notInt] = await Promise.all([
+        const [favs, pend, seenRows, dislikedRows, notInt] = await Promise.all([
           getFavorites(),
           getPending(),
+          getSeen(),
+          getDisliked(),
           getNotInterested()
         ]);
         
@@ -180,6 +189,8 @@ export default function UserProfileScreen() {
         if (isMounted) {
           setFavorites(favs);
           setPending(pend);
+          setSeen(seenRows);
+          setDisliked(dislikedRows);
           setNotInterested(notInt);
           initialDataLoadedRef.current = true;
         }
@@ -258,6 +269,16 @@ export default function UserProfileScreen() {
           if (isMounted) {
             setPending(pend);
           }
+        } else if (activeTab === 'seen') {
+          const seenRows = await getSeen();
+          if (isMounted) {
+            setSeen(seenRows);
+          }
+        } else if (activeTab === 'disliked') {
+          const dislikedRows = await getDisliked();
+          if (isMounted) {
+            setDisliked(dislikedRows);
+          }
         } else {
           const notInt = await getNotInterested();
           if (isMounted) {
@@ -288,10 +309,12 @@ export default function UserProfileScreen() {
   // Memoize counters to avoid recalculations
   const favoritesCount = useMemo(() => favorites.length, [favorites.length]);
   const pendingCount = useMemo(() => pending.length, [pending.length]);
+  const seenCount = useMemo(() => seen.length, [seen.length]);
+  const dislikedCount = useMemo(() => disliked.length, [disliked.length]);
   const notInterestedCount = useMemo(() => notInterested.length, [notInterested.length]);
   const totalTrackedWorks = useMemo(
-    () => favoritesCount + pendingCount + notInterestedCount,
-    [favoritesCount, pendingCount, notInterestedCount]
+    () => favoritesCount + pendingCount + seenCount + dislikedCount + notInterestedCount,
+    [favoritesCount, pendingCount, seenCount, dislikedCount, notInterestedCount]
   );
   const favoriteGenreStats = useMemo(() => {
     const counts = new Map<string, number>();
@@ -318,7 +341,7 @@ export default function UserProfileScreen() {
     };
     const counts = new Map<string, number>();
     for (const item of favorites) {
-      const key = String(item?.category || '').trim().toLowerCase();
+      const key = normalizeCulturalCategory(item?.category) || String(item?.category || '').trim().toLowerCase();
       if (!key) continue;
       counts.set(key, (counts.get(key) || 0) + 1);
     }
@@ -334,6 +357,14 @@ export default function UserProfileScreen() {
     () => sortItems(pending, sortMode, sortDirection),
     [pending, sortMode, sortDirection]
   );
+  const sortedSeen = useMemo(
+    () => sortItems(seen, sortMode, sortDirection),
+    [seen, sortMode, sortDirection]
+  );
+  const sortedDisliked = useMemo(
+    () => sortItems(disliked, sortMode, sortDirection),
+    [disliked, sortMode, sortDirection]
+  );
   const sortedNotInterested = useMemo(
     () => sortItems(notInterested, sortMode, sortDirection),
     [notInterested, sortMode, sortDirection]
@@ -341,8 +372,10 @@ export default function UserProfileScreen() {
   const currentItems = useMemo(() => {
     if (activeTab === 'favorites') return sortedFavorites;
     if (activeTab === 'pending') return sortedPending;
+    if (activeTab === 'seen') return sortedSeen;
+    if (activeTab === 'disliked') return sortedDisliked;
     return sortedNotInterested;
-  }, [activeTab, sortedFavorites, sortedPending, sortedNotInterested]);
+  }, [activeTab, sortedFavorites, sortedPending, sortedSeen, sortedDisliked, sortedNotInterested]);
   const visibleCount = visibleByTab[activeTab] || LOAD_BATCH_SIZE;
   const visibleItems = currentItems.slice(0, visibleCount);
   const canLoadMore = visibleCount < currentItems.length;
@@ -360,6 +393,20 @@ export default function UserProfileScreen() {
         icon: Bookmark,
         title: 'No tienes guardados',
         subtitle: 'Marca obras que quieres ver después',
+      };
+    }
+    if (activeTab === 'seen') {
+      return {
+        icon: Check,
+        title: 'Todavía no marcaste obras como vistas',
+        subtitle: 'Las obras que ya consumiste dejan de salir en el feed',
+      };
+    }
+    if (activeTab === 'disliked') {
+      return {
+        icon: ThumbsDown,
+        title: 'No marcaste obras que no te gustan',
+        subtitle: 'El feed evita títulos parecidos a los que rechazas',
       };
     }
     return {
@@ -391,8 +438,18 @@ export default function UserProfileScreen() {
       count: pendingCount,
     },
     {
+      key: 'seen',
+      label: 'Vistas',
+      count: seenCount,
+    },
+    {
+      key: 'disliked',
+      label: 'No me gusta',
+      count: dislikedCount,
+    },
+    {
       key: 'notInterested',
-      label: 'Ocultar',
+      label: 'Ocultas',
       count: notInterestedCount,
     },
   ];
@@ -535,7 +592,7 @@ const activeSortLabel =
          {/* Library Tabs */}
 <View className="px-4 pt-2 pb-3">
   <View className="border-b border-slate-700/60">
-    <View className="flex-row">
+    <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}>
       {tabOptions.map((tab) => {
         const isActive = activeTab === tab.key;
 
@@ -544,7 +601,7 @@ const activeSortLabel =
             key={tab.key}
             activeOpacity={0.8}
             onPress={() => setActiveTab(tab.key)}
-            className="flex-1 items-center pb-3"
+            className="min-w-[88px] items-center px-2 pb-3"
           >
             <Text
               className={`text-base font-bold ${
@@ -571,7 +628,7 @@ const activeSortLabel =
           </TouchableOpacity>
         );
       })}
-    </View>
+    </ScrollView>
   </View>
 
   <View className="mt-4">
@@ -582,7 +639,11 @@ const activeSortLabel =
             ? 'Favoritos'
             : activeTab === 'pending'
               ? 'Guardados'
-              : 'Ocultar'}
+              : activeTab === 'seen'
+                ? 'Vistas'
+                : activeTab === 'disliked'
+                  ? 'No me gusta'
+                  : 'Ocultas'}
         </Text>
 
         <Text className="mt-1 text-xs text-slate-400">
@@ -635,7 +696,7 @@ const activeSortLabel =
          
           {/* Artworks Grid */}
           <View className="px-4 pb-4">
-            {loadingArtworks && (favorites.length === 0 && pending.length === 0 && notInterested.length === 0) ? (
+            {loadingArtworks && totalTrackedWorks === 0 ? (
               <View className="items-center py-8">
                 <ActivityIndicator size="large" color="#c084fc" />
               </View>

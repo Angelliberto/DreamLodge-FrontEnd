@@ -5,9 +5,11 @@ import {
   addToFavorites,
   addToPending,
   fetchPersonalizedFeedCurated,
+  getDisliked,
   getFavorites,
   getNotInterested,
   getPending,
+  getSeen,
   invalidatePersonalizedFeedCache,
   invalidateUserArtworkListCaches,
   PersonalizedFeedCuratedPayload,
@@ -19,6 +21,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { CulturalCategory, CulturalItem } from '@/types/CulturalItem';
 import { getApiAlertMessage } from '@/utils/apiError';
 import { prefetchImageUris } from '@/utils/imagePrefetch';
+import { normalizeCulturalCategory } from '@/utils/culturalCategory';
 import { storage } from '@/utils/storage';
 import {
   FEED_CARD_ASPECT_RATIO,
@@ -125,6 +128,8 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
     () => [...DEFAULT_FILTER_CATEGORIES]
   );
   const [notInterestedIds, setNotInterestedIds] = useState<Set<string>>(new Set());
+  const [seenIds, setSeenIds] = useState<Set<string>>(new Set());
+  const [dislikedIds, setDislikedIds] = useState<Set<string>>(new Set());
   const notInterestedStorageKey = useMemo(
     () => `feed.notInterestedIds:${user?._id || 'anon'}`,
     [user?._id]
@@ -336,6 +341,8 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
         setFavoriteIds(new Map());
         setPendingIds(new Map());
         setFavoriteItems([]);
+        setSeenIds(new Set());
+        setDislikedIds(new Set());
         const raw = await storage.getItem(notInterestedStorageKey);
         if (!raw) {
           setNotInterestedIds(new Set());
@@ -349,10 +356,12 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
       }
 
       invalidateUserArtworkListCaches();
-      const [favorites, pending, notList] = await Promise.all([
+      const [favorites, pending, notList, seenList, dislikedList] = await Promise.all([
         getFavorites(),
         getPending(),
         getNotInterested().catch(() => [] as CulturalItem[]),
+        getSeen().catch(() => [] as CulturalItem[]),
+        getDisliked().catch(() => [] as CulturalItem[]),
       ]);
 
       const favoritesMap = new Map<string, { mongoId?: string }>();
@@ -400,6 +409,10 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
       }
       setNotInterestedIds(mergedNi);
       await storage.setItem(notInterestedStorageKey, JSON.stringify(Array.from(mergedNi)));
+      setSeenIds(new Set(seenList.map((item) => item.id).filter((id) => typeof id === 'string' && id)));
+      setDislikedIds(
+        new Set(dislikedList.map((item) => item.id).filter((id) => typeof id === 'string' && id))
+      );
     } catch (error) {
       console.error('Error syncing feed user lists:', error);
     }
@@ -453,16 +466,19 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
       loadingArtworksRef.current = false;
       setFavoriteIds(new Map());
       setPendingIds(new Map());
+      setSeenIds(new Set());
+      setDislikedIds(new Set());
       setUpdatingItems(new Set());
     };
   }, [user?._id, syncFeedUserLists]);
 
   const getCategoryIcon = useCallback((cat: string) => {
-    return filterCategories.find((c) => c.key === cat)?.icon || filterCategories[0]?.icon;
+    const key = normalizeCulturalCategory(cat) || cat;
+    return filterCategories.find((c) => c.key === key)?.icon || filterCategories[0]?.icon;
   }, [filterCategories]);
 
   const getCategoryColor = useCallback((cat: string) => {
-    switch (cat) {
+    switch (normalizeCulturalCategory(cat) || cat) {
       case 'cine': return '#3b82f6';
       case 'videojuegos': return '#a855f7';
       case 'literatura': return '#facc15';
@@ -482,7 +498,7 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
   }, []);
 
   const getCinemaTypeLabel = useCallback((item: CulturalItem): string | null => {
-    if (item.category !== 'cine') return null;
+    if (normalizeCulturalCategory(item.category) !== 'cine') return null;
     const mediaType = getCinemaMediaType(item);
     if (mediaType === 'movie') return 'Película';
     if (mediaType === 'series') return 'Serie';
@@ -490,8 +506,12 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
   }, [getCinemaMediaType]);
 
   const filteredItems = useMemo(
-    () => items.filter((item) => !notInterestedIds.has(item.id)),
-    [items, notInterestedIds]
+    () =>
+      items.filter(
+        (item) =>
+          !notInterestedIds.has(item.id) && !seenIds.has(item.id) && !dislikedIds.has(item.id)
+      ),
+    [items, notInterestedIds, seenIds, dislikedIds]
   );
   const filteredSearchItems = useMemo(
     () => searchItems.filter((item) => !notInterestedIds.has(item.id)),
@@ -501,9 +521,9 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
   const principalRecommendations = useMemo(() => {
     const firstByCategory = new Map<CulturalCategory, CulturalItem>();
     for (const item of filteredItems) {
-      if (!firstByCategory.has(item.category)) {
-        firstByCategory.set(item.category, item);
-      }
+      const category = normalizeCulturalCategory(item.category);
+      if (!category || firstByCategory.has(category)) continue;
+      firstByCategory.set(category, item);
     }
     const selected: CulturalItem[] = [];
     const selectedIds = new Set<string>();
@@ -533,7 +553,7 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
     const minPerType = 3;
     const categoriesPresent = new Set(
       favoriteItems
-        .map((fav) => fav.category)
+        .map((fav) => normalizeCulturalCategory(fav.category))
         .filter((c): c is CulturalCategory => Boolean(c))
     );
     const orderedFromFilter = filterCategories
@@ -543,7 +563,11 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
     extraCategories.sort((a, b) => a.localeCompare(b));
     const favoriteTypeOrder = [...orderedFromFilter, ...extraCategories];
     const candidatePool = favoritesRecommendations.filter(
-      (item) => !notInterestedIds.has(item.id) && !favoriteIds.has(item.id)
+      (item) =>
+        !notInterestedIds.has(item.id) &&
+        !favoriteIds.has(item.id) &&
+        !seenIds.has(item.id) &&
+        !dislikedIds.has(item.id)
     );
 
     if (!favoriteTypeOrder.length) {
@@ -552,9 +576,11 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
 
     const groupedByType = new Map<CulturalCategory, CulturalItem[]>();
     for (const candidate of candidatePool) {
-      const existing = groupedByType.get(candidate.category) || [];
+      const category = normalizeCulturalCategory(candidate.category);
+      if (!category) continue;
+      const existing = groupedByType.get(category) || [];
       existing.push(candidate);
-      groupedByType.set(candidate.category, existing);
+      groupedByType.set(category, existing);
     }
 
     const picked: CulturalItem[] = [];
@@ -582,14 +608,16 @@ export function useFeedScreenController(filterCategories: FeedFilterCategoryOpti
     }
 
     return picked;
-  }, [favoritesRecommendations, notInterestedIds, favoriteItems, favoriteIds, filterCategories]);
+  }, [favoritesRecommendations, notInterestedIds, seenIds, dislikedIds, favoriteItems, favoriteIds, filterCategories]);
 
   const recommendationsByCategory = useMemo(() => {
     const grouped = new Map<CulturalCategory, CulturalItem[]>();
     filteredItems.forEach((item) => {
-      const list = grouped.get(item.category) || [];
+      const category = normalizeCulturalCategory(item.category);
+      if (!category) return;
+      const list = grouped.get(category) || [];
       if (list.length < FEED_ITEMS_PER_CATEGORY_SECTION) list.push(item);
-      grouped.set(item.category, list);
+      grouped.set(category, list);
     });
 
     return filterCategories

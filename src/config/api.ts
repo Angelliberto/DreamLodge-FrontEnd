@@ -12,7 +12,7 @@ const extra = (Constants.expoConfig?.extra || Constants.manifest?.extra || Const
  * Se obtiene de app.json -> extra.BACKEND_URL
  * Si no está definida, usa localhost como fallback para desarrollo
  */
-export const BACKEND_URL = extra?.BACKEND_URL || 'https://impressive-cathee-immune-angelceb-312ac472.koyeb.app';
+export const BACKEND_URL = extra?.BACKEND_URL || 'https://minor-cordey-immune-angelceb-12dacb70.cloud.mistral.run';
 
 
 /**

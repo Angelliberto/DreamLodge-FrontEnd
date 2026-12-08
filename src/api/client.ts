@@ -5,6 +5,7 @@ import type { AuthResponse, LoginRequest, RegisterRequest } from '../types';
 import type { CulturalItem } from '../types/CulturalItem';
 import { CACHE_TTL, cache } from '../utils/cache';
 import { readCachedStaleWhileRevalidate } from '../utils/staleWhileRevalidate';
+import { normalizeCulturalCategory, normalizeCulturalItem, normalizeCulturalItems } from '../utils/culturalCategory';
 import { storage } from '../utils/storage';
 import {
   OCEAN_RESPONSE_SCALE,
@@ -93,6 +94,8 @@ export function invalidateUserArtworkListCaches(): void {
   cache.delete('favorites');
   cache.delete('pending');
   cache.delete('notInterested');
+  cache.delete('seen');
+  cache.delete('disliked');
 }
 
 export async function saveTestResults(userId: string, results: any): Promise<void> {
@@ -224,7 +227,7 @@ export async function resetPassword(
 
 export async function getArtworkById(id: string): Promise<any> {
   const response = await axios.get(getBackendEndpoint(`/artworks/${id}`));
-  return response.data?.data || response.data;
+  return normalizeCulturalItem(response.data?.data || response.data);
 }
 
 /** Descripción breve vía Gemini para álbum Spotify con texto genérico ("Álbum con N canciones"). */
@@ -289,7 +292,7 @@ export async function getSimilarArtworks(
     { timeout: options?.timeoutMs ?? 12000 }
   );
   const items = response.data?.data?.items;
-  return Array.isArray(items) ? items : [];
+  return normalizeCulturalItems(Array.isArray(items) ? items : []);
 }
 
 export async function addToFavorites(
@@ -316,10 +319,11 @@ export async function getFavorites(): Promise<CulturalItem[]> {
   const token = await getAuthToken();
   if (!token) throw new Error('Not authenticated');
   const cacheKey = 'favorites';
-  return readCachedStaleWhileRevalidate<CulturalItem[]>(cacheKey, CACHE_TTL.userLists, async () => {
+  const rows = await readCachedStaleWhileRevalidate<CulturalItem[]>(cacheKey, CACHE_TTL.userLists, async () => {
     const response = await axios.get(getBackendEndpoint('/artworks/favorites'));
     return response.data?.data || [];
   });
+  return normalizeCulturalItems(rows);
 }
 
 export async function addToPending(
@@ -346,20 +350,90 @@ export async function getPending(): Promise<CulturalItem[]> {
   const token = await getAuthToken();
   if (!token) throw new Error('Not authenticated');
   const cacheKey = 'pending';
-  return readCachedStaleWhileRevalidate<CulturalItem[]>(cacheKey, CACHE_TTL.userLists, async () => {
+  const rows = await readCachedStaleWhileRevalidate<CulturalItem[]>(cacheKey, CACHE_TTL.userLists, async () => {
     const response = await axios.get(getBackendEndpoint('/artworks/pending'));
     return response.data?.data || [];
   });
+  return normalizeCulturalItems(rows);
 }
 
 export async function getNotInterested(): Promise<CulturalItem[]> {
   const token = await getAuthToken();
   if (!token) throw new Error('Not authenticated');
   const cacheKey = 'notInterested';
-  return readCachedStaleWhileRevalidate<CulturalItem[]>(cacheKey, CACHE_TTL.userLists, async () => {
+  const rows = await readCachedStaleWhileRevalidate<CulturalItem[]>(cacheKey, CACHE_TTL.userLists, async () => {
     const response = await axios.get(getBackendEndpoint('/artworks/not-interested'));
     return response.data?.data || [];
   });
+  return normalizeCulturalItems(rows);
+}
+
+export async function getSeen(): Promise<CulturalItem[]> {
+  const token = await getAuthToken();
+  if (!token) throw new Error('Not authenticated');
+  const rows = await readCachedStaleWhileRevalidate<CulturalItem[]>('seen', CACHE_TTL.userLists, async () => {
+    const response = await axios.get(getBackendEndpoint('/artworks/seen'));
+    return response.data?.data || [];
+  });
+  return normalizeCulturalItems(rows);
+}
+
+export async function addToSeen(
+  artwork: CulturalItem
+): Promise<{ message: string; data: { artworkId: string } }> {
+  const token = await getAuthToken();
+  if (!token) throw new Error('Not authenticated');
+  const response = await axios.post(getBackendEndpoint('/artworks/seen'), { artwork });
+  cache.delete('seen');
+  invalidatePersonalizedFeedCache();
+  return response.data;
+}
+
+export async function removeFromSeen(
+  artworkMongoId: string
+): Promise<{ message: string; data: { seenArtworks?: unknown[] } }> {
+  const token = await getAuthToken();
+  if (!token) throw new Error('Not authenticated');
+  const response = await axios.delete(
+    getBackendEndpoint(`/artworks/seen/${encodeURIComponent(artworkMongoId)}`)
+  );
+  cache.delete('seen');
+  invalidatePersonalizedFeedCache();
+  return response.data;
+}
+
+export async function getDisliked(): Promise<CulturalItem[]> {
+  const token = await getAuthToken();
+  if (!token) throw new Error('Not authenticated');
+  const rows = await readCachedStaleWhileRevalidate<CulturalItem[]>('disliked', CACHE_TTL.userLists, async () => {
+    const response = await axios.get(getBackendEndpoint('/artworks/disliked'));
+    return response.data?.data || [];
+  });
+  return normalizeCulturalItems(rows);
+}
+
+export async function addToDisliked(
+  artwork: CulturalItem
+): Promise<{ message: string; data: { artworkId: string } }> {
+  const token = await getAuthToken();
+  if (!token) throw new Error('Not authenticated');
+  const response = await axios.post(getBackendEndpoint('/artworks/disliked'), { artwork });
+  cache.delete('disliked');
+  invalidatePersonalizedFeedCache();
+  return response.data;
+}
+
+export async function removeFromDisliked(
+  artworkMongoId: string
+): Promise<{ message: string; data: { dislikedArtworks?: unknown[] } }> {
+  const token = await getAuthToken();
+  if (!token) throw new Error('Not authenticated');
+  const response = await axios.delete(
+    getBackendEndpoint(`/artworks/disliked/${encodeURIComponent(artworkMongoId)}`)
+  );
+  cache.delete('disliked');
+  invalidatePersonalizedFeedCache();
+  return response.data;
 }
 
 export async function addToNotInterested(
@@ -411,7 +485,7 @@ function normalizeArtisticPayload(raw: Record<string, unknown> | null | undefine
   for (const w of worksRaw) {
     if (!w || typeof w !== 'object') continue;
     const o = w as Record<string, unknown>;
-    const category = typeof o.category === 'string' ? o.category.trim().toLowerCase() : '';
+    const category = normalizeCulturalCategory(o.category) || '';
     const title = typeof o.title === 'string' ? o.title.trim() : '';
     if (!allowedCat.has(category) || title.length < 2) continue;
     const creator =
@@ -519,7 +593,7 @@ export async function fetchPersonalizedFeedCurated(options?: {
     if (cached && options?.async !== false && cached.buildStatus === 'building') {
       cache.delete(cacheKey);
     } else if (cached) {
-      return cached;
+      return normalizeFeedPayload(cached);
     }
   }
   const params: Record<string, string | number> = {};
@@ -535,17 +609,27 @@ export async function fetchPersonalizedFeedCurated(options?: {
   if (!payload) {
     return { items: [], reason: 'empty_response' };
   }
-  if (!Array.isArray(payload.items)) {
-    return { ...payload, items: [] };
-  }
+  const normalized = normalizeFeedPayload(
+    Array.isArray(payload.items) ? payload : { ...payload, items: [] }
+  );
   const skipCacheWhileBuilding =
-    options?.async !== false && payload.buildStatus === 'building';
+    options?.async !== false && normalized.buildStatus === 'building';
   if (!skipCacheWhileBuilding) {
     cache.set(
       cacheKey,
-      payload,
+      normalized,
       options?.anchorsOnly ? CACHE_TTL.personalizedFeedAnchors : CACHE_TTL.personalizedFeed
     );
   }
-  return payload;
+  return normalized;
+}
+
+function normalizeFeedPayload(payload: PersonalizedFeedCuratedPayload): PersonalizedFeedCuratedPayload {
+  return {
+    ...payload,
+    items: normalizeCulturalItems(payload.items),
+    oceanItems: Array.isArray(payload.oceanItems)
+      ? normalizeCulturalItems(payload.oceanItems)
+      : payload.oceanItems,
+  };
 }

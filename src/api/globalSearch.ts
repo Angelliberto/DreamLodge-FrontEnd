@@ -1,5 +1,6 @@
 import { getBackendEndpoint } from '../config/api';
 import type { CulturalItem } from '../types/CulturalItem';
+import { normalizeCulturalItems } from '../utils/culturalCategory';
 
 export type GlobalSearchFilters = {
   categories?: string[];
@@ -43,7 +44,7 @@ export async function globalSearch(
       return [];
     }
     const data = (await res.json()) as { items?: CulturalItem[] };
-    return Array.isArray(data.items) ? data.items : [];
+    return normalizeCulturalItems(Array.isArray(data.items) ? data.items : []);
   } catch (e) {
     if (signal?.aborted || (e instanceof Error && e.name === 'AbortError')) {
       return [];

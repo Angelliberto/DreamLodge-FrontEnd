@@ -7,11 +7,13 @@ import {
   BookOpen,
   Bookmark,
   ExternalLink,
+  Check,
   Eye,
   EyeOff,
   Film,
   Gamepad2,
   Heart,
+  ThumbsDown,
   Languages,
   Music,
   Palette,
@@ -40,13 +42,20 @@ import { PosterFullscreenViewer } from '../src/components/ui/PosterFullscreenVie
 import { OptimizedImage } from '../src/components/ui/OptimizedImage';
 import { useAuth } from '../src/contexts/AuthContext';
 import {
+  addToDisliked,
   addToFavorites,
   addToNotInterested,
+  addToSeen,
+  getDisliked,
   getNotInterested,
+  getSeen,
+  removeFromDisliked,
   removeFromNotInterested,
+  removeFromSeen,
   addToPending,
   getArtworkById,
   enrichSpotifyAlbumDescription,
+  invalidatePersonalizedFeedCache,
   translateArtworkDescriptionToSpanish,
   getFavorites,
   getPending,
@@ -62,6 +71,7 @@ import {
   getExternalSourceActionLabel,
   getExternalSourceButtonBg,
 } from '@/utils/artworkConsumptionUrl';
+import { normalizeCulturalCategory, normalizeCulturalItem } from '@/utils/culturalCategory';
 import { storage } from '@/utils/storage';
 
 function isGenericSpotifyAlbumDescription(desc: unknown): boolean {
@@ -136,7 +146,9 @@ function ScrollableDescriptionText({ text }: { text: string }) {
 }
 
 function isSpotifyMusicArtwork(item: any): boolean {
-  return Boolean(item?.category === 'musica' && item?.source === 'Spotify' && item?.originalId);
+  return Boolean(
+    normalizeCulturalCategory(item?.category) === 'musica' && item?.source === 'Spotify' && item?.originalId
+  );
 }
 
 function toArtworkPayload(item: any): CulturalItem {
@@ -145,7 +157,7 @@ function toArtworkPayload(item: any): CulturalItem {
     originalId: item.originalId,
     source: item.source,
     title: item.title,
-    category: item.category,
+    category: normalizeCulturalCategory(item.category) || item.category,
     imageUrl: item.imageUrl,
     creator: item.creator,
     year: item.year,
@@ -245,6 +257,8 @@ export default function ArtworkDetailsScreen() {
   const artworkMongoIdRef = useRef<string | null>(null);
   const isFavoriteRef = useRef(false);
   const isPendingRef = useRef(false);
+  const isSeenRef = useRef(false);
+  const isDislikedRef = useRef(false);
   /** Se incrementa al mutar favoritos/guardados para ignorar getFavorites/getPending obsoletos. */
   const listInteractionEpochRef = useRef(0);
 
@@ -258,6 +272,16 @@ export default function ArtworkDetailsScreen() {
     isPendingRef.current = isPending;
   }, [isPending]);
   const [isNotInterested, setIsNotInterested] = useState(false);
+  const [isSeen, setIsSeen] = useState(false);
+  const [isDisliked, setIsDisliked] = useState(false);
+  const [seenMongoId, setSeenMongoId] = useState<string | null>(null);
+  const [dislikedMongoId, setDislikedMongoId] = useState<string | null>(null);
+  useEffect(() => {
+    isSeenRef.current = isSeen;
+  }, [isSeen]);
+  useEffect(() => {
+    isDislikedRef.current = isDisliked;
+  }, [isDisliked]);
   const [notInterestedMongoId, setNotInterestedMongoId] = useState<string | null>(null);
   const [tracks, setTracks] = useState<any[]>([]);
   const [loadingTracks, setLoadingTracks] = useState(false);
@@ -508,7 +532,7 @@ export default function ArtworkDetailsScreen() {
       // Solo actualizar si el componente sigue montado
       if (isMountedRef && !isMountedRef.current) return;
 
-      setArtwork(data);
+      setArtwork(normalizeCulturalItem(data));
       // Si es música, cargar las canciones
       if (isSpotifyMusicArtwork(data)) {
         loadTracks(String(data.originalId), isMountedRef);
@@ -521,7 +545,7 @@ export default function ArtworkDetailsScreen() {
       // If it fails, try to use basic data if available
       if (itemData) {
         try {
-          const parsed = JSON.parse(itemData);
+          const parsed = normalizeCulturalItem(JSON.parse(itemData));
           setArtwork(parsed);
           // If it's music, load the tracks
           if (isSpotifyMusicArtwork(parsed)) {
@@ -547,7 +571,7 @@ export default function ArtworkDetailsScreen() {
 
     if (itemData) {
       try {
-        const parsed = JSON.parse(itemData);
+        const parsed = normalizeCulturalItem(JSON.parse(itemData));
         if (!isMountedRef.current) return;
         setArtwork(parsed);
         setLoading(false);
@@ -653,9 +677,11 @@ export default function ArtworkDetailsScreen() {
       try {
         // Get favorites and pending - getFavorites/getPending already use cache
         // Will only make request if there's no valid cache (3 minutes)
-        const [favorites, pending] = await Promise.all([
+        const [favorites, pending, seen, disliked] = await Promise.all([
           getFavorites(),
-          getPending()
+          getPending(),
+          getSeen().catch(() => [] as CulturalItem[]),
+          getDisliked().catch(() => [] as CulturalItem[]),
         ]);
 
         // Only update if component is still mounted
@@ -670,6 +696,15 @@ export default function ArtworkDetailsScreen() {
         isFavoriteRef.current = inFavorites;
         setIsPending(inPending);
         isPendingRef.current = inPending;
+
+        const seenItem = seen.find((row) => row.id === artwork.id);
+        const dislikedItem = disliked.find((row) => row.id === artwork.id);
+        setIsSeen(!!seenItem);
+        isSeenRef.current = !!seenItem;
+        setIsDisliked(!!dislikedItem);
+        isDislikedRef.current = !!dislikedItem;
+        setSeenMongoId(seenItem?._id ? String(seenItem._id) : null);
+        setDislikedMongoId(dislikedItem?._id ? String(dislikedItem._id) : null);
 
         let nextMongoId: string | null = null;
         if (inFavorites && favItem?._id) nextMongoId = favItem._id.toString();
@@ -958,6 +993,72 @@ export default function ArtworkDetailsScreen() {
     });
   }, [artwork, user, artworkPayload, enqueueArtworkListMutation]);
 
+  const handleToggleSeen = useCallback(() => {
+    if (!artwork || !artworkPayload) return;
+    if (!user) {
+      Alert.alert('Inicia sesión', 'Debes iniciar sesión para marcar obras como vistas');
+      return;
+    }
+    const nextSeen = !isSeenRef.current;
+    isSeenRef.current = nextSeen;
+    setIsSeen(nextSeen);
+    enqueueArtworkListMutation(async () => {
+      try {
+        if (nextSeen) {
+          const result = await addToSeen(artworkPayload);
+          if (result.data?.artworkId) setSeenMongoId(String(result.data.artworkId));
+        } else {
+          let mongoId = seenMongoId || artworkMongoIdRef.current;
+          if (!mongoId) {
+            const list = await getSeen();
+            const row = list.find((item) => item.id === artwork.id);
+            mongoId = row?._id ? String(row._id) : null;
+          }
+          if (mongoId) await removeFromSeen(mongoId);
+          setSeenMongoId(null);
+        }
+        invalidatePersonalizedFeedCache();
+      } catch (error) {
+        console.error('Error toggling seen:', error);
+        isSeenRef.current = !nextSeen;
+        setIsSeen(!nextSeen);
+      }
+    });
+  }, [artwork, artworkPayload, user, seenMongoId, enqueueArtworkListMutation]);
+
+  const handleToggleDisliked = useCallback(() => {
+    if (!artwork || !artworkPayload) return;
+    if (!user) {
+      Alert.alert('Inicia sesión', 'Debes iniciar sesión para marcar que no te gusta una obra');
+      return;
+    }
+    const nextDisliked = !isDislikedRef.current;
+    isDislikedRef.current = nextDisliked;
+    setIsDisliked(nextDisliked);
+    enqueueArtworkListMutation(async () => {
+      try {
+        if (nextDisliked) {
+          const result = await addToDisliked(artworkPayload);
+          if (result.data?.artworkId) setDislikedMongoId(String(result.data.artworkId));
+        } else {
+          let mongoId = dislikedMongoId || artworkMongoIdRef.current;
+          if (!mongoId) {
+            const list = await getDisliked();
+            const row = list.find((item) => item.id === artwork.id);
+            mongoId = row?._id ? String(row._id) : null;
+          }
+          if (mongoId) await removeFromDisliked(mongoId);
+          setDislikedMongoId(null);
+        }
+        invalidatePersonalizedFeedCache();
+      } catch (error) {
+        console.error('Error toggling disliked:', error);
+        isDislikedRef.current = !nextDisliked;
+        setIsDisliked(!nextDisliked);
+      }
+    });
+  }, [artwork, artworkPayload, user, dislikedMongoId, enqueueArtworkListMutation]);
+
   const handleSimilarPress = useCallback((item: CulturalItem) => {
     router.push({
       pathname: '/artwork-details',
@@ -1030,7 +1131,7 @@ export default function ArtworkDetailsScreen() {
   }, [artwork, user?._id, router, isNotInterested, notInterestedMongoId]);
 
   const getCategoryName = (cat: string) => {
-    switch(cat) {
+    switch (normalizeCulturalCategory(cat) || cat) {
       case 'cine': return 'Cine/Series';
       case 'videojuegos': return 'Videojuegos';
       case 'literatura': return 'Literatura';
@@ -1085,10 +1186,11 @@ export default function ArtworkDetailsScreen() {
   const artworkOther = artwork.metadata?.other || [];
 
   // For music, use specific states if available
-  const displayGenres = artwork.category === 'musica' && musicGenres.length > 0 ? musicGenres : genres;
+  const artworkCategory = normalizeCulturalCategory(artwork.category) || artwork.category;
+  const displayGenres = artworkCategory === 'musica' && musicGenres.length > 0 ? musicGenres : genres;
   const displayTags = artworkTags;
-  const displayPlatforms = artwork.category === 'musica' && musicPlatforms.length > 0 ? musicPlatforms : artworkPlatforms;
-  const displayOther = artwork.category === 'musica' && musicOther.length > 0 ? musicOther : artworkOther;
+  const displayPlatforms = artworkCategory === 'musica' && musicPlatforms.length > 0 ? musicPlatforms : artworkPlatforms;
+  const displayOther = artworkCategory === 'musica' && musicOther.length > 0 ? musicOther : artworkOther;
 
   /** Una sola lista para la UI: géneros, tags IGDB, plataformas, extra y tone_tags, sin duplicados. */
   const combinedDetailTags = (() => {
@@ -1113,7 +1215,7 @@ export default function ArtworkDetailsScreen() {
   })();
 
   const showTagsLoadingMusic =
-    artwork.category === 'musica' &&
+    artworkCategory === 'musica' &&
     loadingTracks &&
     displayGenres.length === 0 &&
     (artwork.metadata?.genres?.length ?? 0) > 0;
@@ -1292,6 +1394,46 @@ export default function ArtworkDetailsScreen() {
               </TouchableOpacity>
             </View>
 
+            <View className="mb-5 flex-row gap-2">
+              <TouchableOpacity
+                onPress={handleToggleSeen}
+                disabled={!user}
+                activeOpacity={0.85}
+                accessibilityLabel={isSeen ? 'Quitar de ya vistas' : 'Marcar como ya vista'}
+                accessibilityRole="button"
+                className={`min-h-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl border px-1 py-2 ${
+                  isSeen
+                    ? 'border-emerald-400/40 bg-emerald-600'
+                    : 'border-slate-600/40 bg-slate-800/75'
+                }`}
+                style={actionShadowSubtle}
+              >
+                <Check size={16} color="#fff" strokeWidth={2.4} />
+                <Text className="text-center text-[11px] font-semibold leading-tight text-white" numberOfLines={2}>
+                  Ya la vi
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={handleToggleDisliked}
+                disabled={!user}
+                activeOpacity={0.85}
+                accessibilityLabel={isDisliked ? 'Quitar de no me gusta' : 'Marcar como no me gusta'}
+                accessibilityRole="button"
+                className={`min-h-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl border px-1 py-2 ${
+                  isDisliked
+                    ? 'border-slate-400/40 bg-slate-600'
+                    : 'border-slate-600/40 bg-slate-800/75'
+                }`}
+                style={actionShadowSubtle}
+              >
+                <ThumbsDown size={16} color="#fff" fill={isDisliked ? '#fff' : 'none'} strokeWidth={2} />
+                <Text className="text-center text-[11px] font-semibold leading-tight text-white" numberOfLines={2}>
+                  No me gusta
+                </Text>
+              </TouchableOpacity>
+            </View>
+
             {/* Descripción: Spotify no muestra el placeholder "Álbum con N canciones"; spinner o mensaje si no hay IA */}
             {isSpotifyMusicArtwork(artwork) ? (
               <View className="mb-6">
@@ -1359,7 +1501,7 @@ export default function ArtworkDetailsScreen() {
             )}
 
             {/* Lista de Canciones (solo para música) */}
-            {artwork.category === 'musica' && (
+            {artworkCategory === 'musica' && (
               <View className="mb-6">
                 <Text className="text-xl font-semibold text-white mb-3">
                   Canciones

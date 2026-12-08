@@ -4,6 +4,7 @@ import { Text, TouchableOpacity, View } from 'react-native';
 
 import { OptimizedImage } from '../ui/OptimizedImage';
 import type { CulturalItem } from '../../types/CulturalItem';
+import { normalizeCulturalCategory } from '../../utils/culturalCategory';
 
 type Props = {
   item: CulturalItem;
@@ -18,8 +19,9 @@ type Props = {
  */
 export const CulturalGridItem = React.memo(
   ({ item, itemWidth, gap, index, onPress }: Props) => {
+    const category = normalizeCulturalCategory(item.category) || item.category;
     const CategoryIcon = useMemo(() => {
-      switch (item.category) {
+      switch (category) {
         case 'cine':
           return Film;
         case 'videojuegos':
@@ -33,10 +35,10 @@ export const CulturalGridItem = React.memo(
         default:
           return Film;
       }
-    }, [item.category]);
+    }, [category]);
 
     const categoryColor = useMemo(() => {
-      switch (item.category) {
+      switch (category) {
         case 'cine':
           return '#3b82f6';
         case 'videojuegos':
@@ -50,7 +52,7 @@ export const CulturalGridItem = React.memo(
         default:
           return '#666';
       }
-    }, [item.category]);
+    }, [category]);
 
     const isLastInRow = (index + 1) % 3 === 0;
 
@@ -82,7 +84,7 @@ export const CulturalGridItem = React.memo(
                 <CategoryIcon size={8} color="white" />
               </View>
               <Text className="flex-1 text-[10px] text-slate-400" numberOfLines={1}>
-                {item.category}
+                {category === 'musica' ? 'Música' : category}
               </Text>
             </View>
             <Text className="mb-1 text-xs font-semibold text-white" numberOfLines={2}>
